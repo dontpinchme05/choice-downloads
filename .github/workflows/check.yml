@@ -1,0 +1,33 @@
+name: Wizarr simulator check
+on:
+  push:
+    branches: [wizarr-check]
+permissions:
+  contents: read
+jobs:
+  sim:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: command -v xcodegen || brew install xcodegen
+      - run: |
+          cd wizarr/ios && xcodegen generate
+          xcodebuild -project Wizarr.xcodeproj -scheme Wizarr -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$PWD/dd" build > b.log 2>&1 || { tail -40 b.log; exit 1; }
+      - run: |
+          mkdir -p shots www; echo '<meta name=viewport content="width=device-width"><body style="background:#223;color:#fff;font:24px sans-serif;padding:30px">Test page loaded in the app' > www/index.html
+          (cd www && python3 -m http.server 5690 >/dev/null 2>&1 &)
+          printf 'from http.server import *\nclass H(BaseHTTPRequestHandler):\n  def do_GET(s):\n    s.send_response(502);s.end_headers();s.wfile.write(b"bad")\nHTTPServer(("",5691),H).serve_forever()\n' > bad.py
+          (python3 bad.py >/dev/null 2>&1 &)
+          U=$(xcrun simctl list devices available -j | python3 -c "import json,sys;print([x['udid'] for v in json.load(sys.stdin)['devices'].values() for x in v if x['name'].startswith('iPhone')][-1])")
+          xcrun simctl boot $U; xcrun simctl bootstatus $U -b >/dev/null
+          B=com.dontpinchme05.wizarr
+          xcrun simctl install $U wizarr/ios/dd/Build/Products/Debug-iphonesimulator/Wizarr.app
+          shot(){ sleep 25; xcrun simctl io $U screenshot shots/$1.png; xcrun simctl spawn $U launchctl list | grep $B || echo "NOT RUNNING $1"; xcrun simctl terminate $U $B || true; }
+          xcrun simctl launch $U $B; shot 1-first
+          xcrun simctl launch $U $B -url http://localhost:5690; shot 2-page
+          xcrun simctl launch $U $B -url http://localhost:5691; shot 3-502
+          xcrun simctl launch $U $B -url http://localhost:5999; shot 4-down
+          for f in shots/*.png; do sips -Z 900 $f >/dev/null; done
+      - uses: actions/upload-artifact@v4
+        with: {name: shots, path: shots}
